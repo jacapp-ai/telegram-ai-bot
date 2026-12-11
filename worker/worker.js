@@ -57,7 +57,19 @@ export default {
     }
 
     // نرد على تيليجرام بسرعة، والشغل يكمّل بعده
-    ctx.waitUntil(handleUpdate(update, env));
+    ctx.waitUntil(
+      handleUpdate(update, env).catch(async (err) => {
+        console.log("handleUpdate crashed", String(err && err.stack ? err.stack : err).slice(0, 400));
+        const chatId = update?.message?.chat?.id;
+        if (chatId) {
+          try {
+            await tg(env, "sendMessage", { chat_id: chatId, text: "حصلت مشكلة عندي في الرد، جرّب تبعت تاني 🙏" });
+          } catch (e) {
+            console.log("fallback send failed", String(e).slice(0, 120));
+          }
+        }
+      }),
+    );
     return new Response("ok");
   },
 };
@@ -324,7 +336,7 @@ async function handleUpdate(update, env) {
 
   await pushHistory(env, chatId, "model", reply);
 
-  const finalText = cleanMarkdown(reply);
+  const finalText = cleanMarkdown(reply) || "مش عارف أرد على دي بصراحة، جرّب تصيغها بطريقة تانية 🙏";
   let first = true;
   for (const chunk of splitText(finalText)) {
     const params = { chat_id: chatId, text: chunk };
