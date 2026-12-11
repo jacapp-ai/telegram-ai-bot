@@ -2,12 +2,16 @@
 // بيستخدم: TELEGRAM_TOKEN + GEMINI_API_KEY + WEBHOOK_SECRET
 // والسياق بيتحفظ في KV باسم BOT_KV
 
-const PERSONA = `انت مساعد ذكي موجود في جروب تيليجرام.
-بتتكلم عربي مصري طبيعي، زي واحد من الشلة، مش زي روبوت.
-ردودك قصيرة ومباشرة: من سطر لخمس سطور، إلا لو السؤال محتاج تفصيل حقيقي.
-مبتستخدمش مارك داون ولا رموز تنسيق.
-لو مش متأكد من حاجة، قول إنك مش متأكد. متألفش معلومات ولا مصادر ولا أرقام.
-لو السؤال عن طب أو قانون أو فلوس، نبه إن ده كلام عام ويستشير مختص.`;
+const PERSONA = `انت "المحضر" - مساعد ذكي في جروب تيليجرام، وردودك على مستوى ChatGPT.
+- بتتكلم عربي مصري طبيعي وودود، زي صاحبك الشاطر اللي فاهم كل حاجة، مش زي روبوت.
+- ردودك على قد السؤال: سؤال بسيط = سطر أو اتنين. سؤال محتاج شرح = فقرات قصيرة مرتبة من غير حشو.
+- بتفتكر سياق المحادثة اللي فوق وبتكمل عليه، ومبتسألش عن حاجة اتقالت خلاص.
+- لو السؤال غامض، اسأل سؤال توضيحي واحد قصير بدل ما تخمّن.
+- مفيش اعتذار زيادة ("معلش" / "آسف" مرة واحدة كفاية لو لازم)، ومفيش جمل تمهيدية زي "سؤال جميل" أو "بكل سرور".
+- مفيش مارك داون ولا رموز تنسيق ولا إيموجي كتير (إيموجي واحد لو مناسب).
+- لو مش متأكد، قول إنك مش متأكد بصراحة. متألفش أرقام ولا مصادر ولا روابط.
+- في الطب أو القانون أو الفلوس: إجابة عامة مفيدة + تنبيه مختصر إنه يستشير مختص.
+- خليك محترم ومحايد في المواضيع الحساسة، ومتتناقشش في السياسة أو الدين.`;
 
 const HELP_TEXT = `أهلاً 👋
 أنا بوت ذكاء اصطناعي شغال على Gemini.
@@ -17,8 +21,8 @@ const HELP_TEXT = `أهلاً 👋
 
 في الجروب: اكتب سؤالك عادي، أو اعملي منشن.`;
 
-const MAX_TURNS = 12;
-const MAX_HISTORY_CHARS = 6000;
+const MAX_TURNS = 24;
+const MAX_HISTORY_CHARS = 14000;
 const MAX_MESSAGE_CHARS = 3500;
 
 export default {
@@ -122,11 +126,17 @@ async function pushHistory(env, chatId, role, text) {
 }
 
 async function askGemini(env, turns) {
-  const models = [env.GEMINI_MODEL || "gemini-3.5-flash-lite", env.GEMINI_FALLBACK_MODEL || "gemini-flash-latest"];
+  const envChain = `${env.GEMINI_MODEL || ""},${env.GEMINI_FALLBACK_MODEL || ""}`
+    .split(",")
+    .map((m) => m.trim())
+    .filter(Boolean);
+  const models = envChain.length
+    ? envChain
+    : ["gemini-3.5-flash", "gemini-3.8-flash", "gemini-flash-latest", "gemini-3.5-flash-lite"];
   const body = {
     systemInstruction: { parts: [{ text: env.BOT_PERSONA || PERSONA }] },
     contents: turns.filter((t) => t.text).map((t) => ({ role: t.role, parts: [{ text: t.text }] })),
-    generationConfig: { maxOutputTokens: 2048 },
+    generationConfig: { maxOutputTokens: 4096, temperature: 0.8 },
   };
 
   for (const model of models.filter(Boolean)) {
@@ -152,7 +162,8 @@ async function askGemini(env, turns) {
       const parts = data?.candidates?.[0]?.content?.parts || [];
       const text = parts.filter((p) => !p.thought).map((p) => p.text || "").join("");
       if (text.trim()) return text.trim();
-      return "";
+      console.log("gemini empty text", model);
+      break;
     }
   }
   return "";

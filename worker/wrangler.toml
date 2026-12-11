@@ -3,8 +3,8 @@ main = "worker.js"
 compatibility_date = "2026-12-01"
 
 [vars]
-GEMINI_MODEL = "gemini-3.5-flash-lite"
-GEMINI_FALLBACK_MODEL = "gemini-flash-latest"
+GEMINI_MODEL = "gemini-3.5-flash,gemini-3.8-flash,gemini-flash-latest,gemini-3.5-flash-lite"
+GEMINI_FALLBACK_MODEL = "gemini-3.5-flash-lite"
 GROUP_MODE = "all"
 
 [[kv_namespaces]]
