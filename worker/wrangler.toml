@@ -1,0 +1,12 @@
+name = "telegram-ai-bot"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+GEMINI_MODEL = "gemini-3.5-flash-lite"
+GEMINI_FALLBACK_MODEL = "gemini-flash-latest"
+GROUP_MODE = "all"
+
+[[kv_namespaces]]
+binding = "BOT_KV"
+id = "be8b24fae65c489ea5f276807de3a321"

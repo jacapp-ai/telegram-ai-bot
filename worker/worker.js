@@ -1,0 +1,240 @@
+// بوت تيليجرام على Cloudflare Workers (webhook بدل long polling)
+// بيستخدم: TELEGRAM_TOKEN + GEMINI_API_KEY + WEBHOOK_SECRET
+// والسياق بيتحفظ في KV باسم BOT_KV
+
+const PERSONA = `انت مساعد ذكي موجود في جروب تيليجرام.
+بتتكلم عربي مصري طبيعي، زي واحد من الشلة، مش زي روبوت.
+ردودك قصيرة ومباشرة: من سطر لخمس سطور، إلا لو السؤال محتاج تفصيل حقيقي.
+مبتستخدمش مارك داون ولا رموز تنسيق.
+لو مش متأكد من حاجة، قول إنك مش متأكد. متألفش معلومات ولا مصادر ولا أرقام.
+لو السؤال عن طب أو قانون أو فلوس، نبه إن ده كلام عام ويستشير مختص.`;
+
+const HELP_TEXT = `أهلاً 👋
+أنا بوت ذكاء اصطناعي شغال على Gemini.
+
+/reset - يمسح سياق المحادثة ويبدأ من الأول
+/help - الرسالة دي
+
+في الجروب: اكتب سؤالك عادي، أو اعملي منشن.`;
+
+const MAX_TURNS = 12;
+const MAX_HISTORY_CHARS = 6000;
+const MAX_MESSAGE_CHARS = 3500;
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+
+    if (request.method === "GET") {
+      return new Response("bot is alive", { status: 200 });
+    }
+
+    // مسار سرّي بسيط عشان محدش يبعت تحديثات مزيّفة
+    if (url.pathname !== `/webhook/${env.WEBHOOK_SECRET}`) {
+      return new Response("not found", { status: 404 });
+    }
+
+    let update;
+    try {
+      update = await request.json();
+    } catch {
+      return new Response("bad request", { status: 400 });
+    }
+
+    // نرد على تيليجرام بسرعة، والشغل يكمّل بعده
+    ctx.waitUntil(handleUpdate(update, env));
+    return new Response("ok");
+  },
+};
+
+async function tg(env, method, params) {
+  const res = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_TOKEN}/${method}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    console.log("telegram error", method, res.status, (await res.text()).slice(0, 200));
+    return null;
+  }
+  return (await res.json()).result;
+}
+
+function senderName(message) {
+  const u = message.from || {};
+  return [u.first_name, u.last_name].filter(Boolean).join(" ") || u.username || "حد";
+}
+
+function cleanMarkdown(text) {
+  return (text || "")
+    .replace(/```[a-zA-Z]*/g, "")
+    .replace(/```/g, "")
+    .replace(/\*\*(.+?)\*\*/gs, "$1")
+    .replace(/__(.+?)__/gs, "$1")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/^\s*#{1,6}\s*/gm, "")
+    .trim();
+}
+
+function splitText(text, limit = MAX_MESSAGE_CHARS) {
+  const t = (text || "").trim();
+  if (!t) return [];
+  const out = [];
+  let rest = t;
+  while (rest.length > limit) {
+    let cut = rest.lastIndexOf("\n", limit);
+    if (cut < limit / 2) cut = rest.lastIndexOf(" ", limit);
+    if (cut < limit / 2) cut = limit;
+    out.push(rest.slice(0, cut).trim());
+    rest = rest.slice(cut).trim();
+  }
+  if (rest) out.push(rest);
+  return out;
+}
+
+async function getHistory(env, chatId) {
+  const raw = await env.BOT_KV.get(`chat:${chatId}`);
+  if (!raw) return [];
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return [];
+  }
+}
+
+async function pushHistory(env, chatId, role, text) {
+  const turns = await getHistory(env, chatId);
+  turns.push({ role, text });
+  while (turns.length > MAX_TURNS) turns.shift();
+  while (turns.length > 2 && turns.reduce((n, t) => n + t.text.length, 0) > MAX_HISTORY_CHARS) {
+    turns.shift();
+  }
+  await env.BOT_KV.put(`chat:${chatId}`, JSON.stringify(turns), { expirationTtl: 86400 });
+}
+
+async function askGemini(env, turns) {
+  const models = [env.GEMINI_MODEL || "gemini-3.5-flash-lite", env.GEMINI_FALLBACK_MODEL || "gemini-flash-latest"];
+  const body = {
+    systemInstruction: { parts: [{ text: env.BOT_PERSONA || PERSONA }] },
+    contents: turns.filter((t) => t.text).map((t) => ({ role: t.role, parts: [{ text: t.text }] })),
+    generationConfig: { maxOutputTokens: 2048 },
+  };
+
+  for (const model of models.filter(Boolean)) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-goog-api-key": env.GEMINI_API_KEY },
+          body: JSON.stringify(body),
+        },
+      );
+      if (res.status === 429 || res.status >= 500) {
+        console.log("gemini busy", model, res.status, "attempt", attempt);
+        await new Promise((r) => setTimeout(r, 500 * attempt));
+        continue;
+      }
+      if (!res.ok) {
+        console.log("gemini error", model, res.status, (await res.text()).slice(0, 300));
+        break;
+      }
+      const data = await res.json();
+      const parts = data?.candidates?.[0]?.content?.parts || [];
+      const text = parts.filter((p) => !p.thought).map((p) => p.text || "").join("");
+      if (text.trim()) return text.trim();
+      return "";
+    }
+  }
+  return "";
+}
+
+async function rateOk(env, chatId) {
+  const key = `rate:${chatId}:${Math.floor(Date.now() / 60000)}`;
+  const n = parseInt((await env.BOT_KV.get(key)) || "0", 10);
+  if (n >= 6) return false;
+  await env.BOT_KV.put(key, String(n + 1), { expirationTtl: 120 });
+  return true;
+}
+
+async function handleUpdate(update, env) {
+  const message = update.message;
+  if (!message) return;
+
+  const chat = message.chat || {};
+  const chatId = chat.id;
+  const chatType = chat.type;
+  const sender = message.from || {};
+
+  if (!chatId || chatType === "channel" || sender.is_bot) return;
+
+  const text = (message.text || "").trim();
+  const isPrivate = chatType === "private";
+
+  if (!text) {
+    if (isPrivate) await tg(env, "sendMessage", { chat_id: chatId, text: "معلش، أنا بقرا النصوص بس دلوقتي." });
+    return;
+  }
+
+  if (text.startsWith("/")) {
+    const command = text.split(/[\s@]/)[0].toLowerCase();
+    if (command === "/start" || command === "/help") {
+      await tg(env, "sendMessage", { chat_id: chatId, text: HELP_TEXT });
+      return;
+    }
+    if (command === "/reset") {
+      await env.BOT_KV.delete(`chat:${chatId}`);
+      await tg(env, "sendMessage", { chat_id: chatId, text: "تم، مسحت سياق المحادثة ✅" });
+      return;
+    }
+    return;
+  }
+
+  const me = await tg(env, "getMe", {});
+  const botUsername = me?.username || "";
+  const botId = me?.id;
+
+  const replyTo = message.reply_to_message?.from?.id;
+  let addressed = replyTo === botId;
+  if (botUsername && text.toLowerCase().includes(`@${botUsername.toLowerCase()}`)) addressed = true;
+
+  let clean = text;
+  if (!isPrivate) {
+    if (botUsername) {
+      clean = text.replace(new RegExp(`@${botUsername}`, "gi"), "").trim();
+      if (!clean) {
+        await tg(env, "sendMessage", { chat_id: chatId, text: HELP_TEXT });
+        return;
+      }
+    }
+  }
+
+  if (!(await rateOk(env, chatId))) {
+    console.log("rate limited", chatId);
+    return;
+  }
+
+  await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
+
+  const userLine = isPrivate ? clean : `${senderName(message)}: ${clean}`;
+  await pushHistory(env, chatId, "user", userLine);
+
+  const reply = await askGemini(env, await getHistory(env, chatId));
+  if (!reply) {
+    await tg(env, "sendMessage", { chat_id: chatId, text: "مش قادر أرد دلوقتي، جرّب تاني بعد شوية 🙏" });
+    return;
+  }
+
+  await pushHistory(env, chatId, "model", reply);
+
+  const finalText = cleanMarkdown(reply);
+  let first = true;
+  for (const chunk of splitText(finalText)) {
+    const params = { chat_id: chatId, text: chunk };
+    if (first && !isPrivate && addressed) {
+      params.reply_parameters = { message_id: message.message_id, allow_sending_without_reply: true };
+    }
+    await tg(env, "sendMessage", params);
+    first = false;
+  }
+}
