@@ -243,6 +243,14 @@ async function downloadImage(env, message) {
   return { mimeType, data: bufToBase64(buf) };
 }
 
+async function dbg(env, chatId, updateId, status) {
+  try {
+    await env.BOT_KV.put(`dbg:${chatId}:${updateId}`, status, { expirationTtl: 1800 });
+  } catch (e) {
+    console.log("dbg write failed", String(e).slice(0, 100));
+  }
+}
+
 async function handleUpdate(update, env) {
   const message = update.message;
   if (!message) return;
@@ -307,6 +315,7 @@ async function handleUpdate(update, env) {
 
   if (!(await rateOk(env, chatId))) {
     console.log("rate limited", chatId);
+    await dbg(env, chatId, update.update_id, "rate_limited");
     if (isPrivate) {
       await tg(env, "sendMessage", { chat_id: chatId, text: "استنى ثانية واحدة بس، بترد بسرعة أوي 😅 ابعت تاني بعد لحظة." });
     }
@@ -319,6 +328,7 @@ async function handleUpdate(update, env) {
   if (hasImage) {
     image = await downloadImage(env, imageSource);
     if (!image) {
+      await dbg(env, chatId, update.update_id, "image_failed");
       await tg(env, "sendMessage", { chat_id: chatId, text: "معلش، مش عارف أفتح الصورة دي. جرّب تبعت صورة تانية 🙏" });
       return;
     }
@@ -330,6 +340,7 @@ async function handleUpdate(update, env) {
 
   const reply = await askGemini(env, await getHistory(env, chatId), image);
   if (!reply) {
+    await dbg(env, chatId, update.update_id, "gemini_empty");
     await tg(env, "sendMessage", { chat_id: chatId, text: "مش قادر أرد دلوقتي، جرّب تاني بعد شوية 🙏" });
     return;
   }
@@ -346,4 +357,5 @@ async function handleUpdate(update, env) {
     await tg(env, "sendMessage", params);
     first = false;
   }
+  await dbg(env, chatId, update.update_id, "ok:" + finalText.length);
 }
