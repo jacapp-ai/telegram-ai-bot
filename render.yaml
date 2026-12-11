@@ -1,0 +1,20 @@
+# ملف النشر التلقائي على Render
+# لو حطيت المشروع على GitHub، Render هيقرا الملف ده ويظبط كل حاجة لوحده
+services:
+  - type: web
+    name: telegram-ai-bot
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python bot.py
+    envVars:
+      - key: TELEGRAM_TOKEN
+        sync: false # هيتسألك عليه في لوحة Render، متحطهوش هنا
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GEMINI_FALLBACK_MODEL
+        value: gemini-flash-latest
+      - key: GROUP_MODE
+        value: all
