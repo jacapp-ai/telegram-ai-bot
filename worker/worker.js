@@ -142,14 +142,19 @@ async function askGemini(env, turns, image) {
       last.parts.push({ inlineData: { mimeType: image.mimeType, data: image.data } });
     }
   }
-  const body = {
-    systemInstruction: { parts: [{ text: env.BOT_PERSONA || PERSONA }] },
-    contents,
-    generationConfig: { maxOutputTokens: 2048, temperature: 0.8 },
-  };
+  const baseConfig = { maxOutputTokens: 1600, temperature: 0.8 };
 
   for (const model of models.filter(Boolean)) {
-    for (let attempt = 1; attempt <= 1; attempt++) {
+    const isLite = /lite/i.test(model);
+    for (const thinkingOff of isLite ? [false] : [true, false]) {
+      const generationConfig = thinkingOff
+        ? { ...baseConfig, thinkingConfig: { thinkingBudget: 0 } }
+        : baseConfig;
+      const body = {
+        systemInstruction: { parts: [{ text: env.BOT_PERSONA || PERSONA }] },
+        contents,
+        generationConfig,
+      };
       const res = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
         {
@@ -159,20 +164,18 @@ async function askGemini(env, turns, image) {
         },
       );
       if (res.status === 429 || res.status >= 500) {
-        console.log("gemini busy", model, res.status, "attempt", attempt);
-        await new Promise((r) => setTimeout(r, 500 * attempt));
+        console.log("gemini busy", model, res.status, "thinkingOff", thinkingOff);
         continue;
       }
       if (!res.ok) {
-        console.log("gemini error", model, res.status, (await res.text()).slice(0, 300));
-        break;
+        console.log("gemini error", model, res.status, "thinkingOff", thinkingOff, (await res.text()).slice(0, 200));
+        continue;
       }
       const data = await res.json();
       const parts = data?.candidates?.[0]?.content?.parts || [];
       const text = parts.filter((p) => !p.thought).map((p) => p.text || "").join("");
       if (text.trim()) return text.trim();
-      console.log("gemini empty text", model);
-      break;
+      console.log("gemini empty text", model, "thinkingOff", thinkingOff, data?.candidates?.[0]?.finishReason || "");
     }
   }
   return "";
