@@ -136,7 +136,7 @@ async function askGemini(env, turns) {
   const body = {
     systemInstruction: { parts: [{ text: env.BOT_PERSONA || PERSONA }] },
     contents: turns.filter((t) => t.text).map((t) => ({ role: t.role, parts: [{ text: t.text }] })),
-    generationConfig: { maxOutputTokens: 4096, temperature: 0.8, thinkingConfig: { thinkingBudget: 0 } },
+    generationConfig: { maxOutputTokens: 2048, temperature: 0.8 },
   };
 
   for (const model of models.filter(Boolean)) {
