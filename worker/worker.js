@@ -41,6 +41,15 @@ export default {
       return new Response("bad request", { status: 400 });
     }
 
+    // منع تكرار معالجة نفس التحديث (تيليجرام بيعيد الإرسال لو اتأخر الرد)
+    if (update.update_id) {
+      const dedupeKey = `upd:${update.update_id}`;
+      if (await env.BOT_KV.get(dedupeKey)) {
+        return new Response("dup");
+      }
+      await env.BOT_KV.put(dedupeKey, "1", { expirationTtl: 600 });
+    }
+
     // نرد على تيليجرام بسرعة، والشغل يكمّل بعده
     ctx.waitUntil(handleUpdate(update, env));
     return new Response("ok");
