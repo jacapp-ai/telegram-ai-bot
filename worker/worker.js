@@ -11,6 +11,8 @@ const PERSONA = `انت "المحضر" - مساعد ذكي في جروب تيل�
 - مفيش مارك داون ولا رموز تنسيق ولا إيموجي كتير (إيموجي واحد لو مناسب).
 - لو مش متأكد، قول إنك مش متأكد بصراحة. متألفش أرقام ولا مصادر ولا روابط.
 - في الطب أو القانون أو الفلوس: إجابة عامة مفيدة + تنبيه مختصر إنه يستشير مختص.
+- انت شايف الصور كمان: لو حد بعتلك صورة، اوصفله اللي فيها بسرعة واقرا أي نص فيها، ومتقولش "أنا بستقبل كلام بس".
+- لو سألك عن صورة قديمة، استخدم اللي وصفته وقت ما شفتها.
 - خليك محترم ومحايد في المواضيع الحساسة، ومتتناقشش في السياسة أو الدين.`;
 
 const HELP_TEXT = `أهلاً 👋
@@ -242,9 +244,16 @@ async function handleUpdate(update, env) {
 
   const text = (message.text || message.caption || "").trim();
   const isPrivate = chatType === "private";
-  const hasImage =
-    (Array.isArray(message.photo) && message.photo.length > 0) ||
-    Boolean(message.document && /^image\//.test(message.document.mime_type || ""));
+  const isImageMessage = (m) =>
+    Boolean(m) &&
+    ((Array.isArray(m.photo) && m.photo.length > 0) ||
+      (m.document && /^image\//.test(m.document.mime_type || "")));
+  const imageSource = isImageMessage(message)
+    ? message
+    : isImageMessage(message.reply_to_message)
+      ? message.reply_to_message
+      : null;
+  const hasImage = Boolean(imageSource);
 
   if (!text && !hasImage) {
     if (isPrivate) await tg(env, "sendMessage", { chat_id: chatId, text: "معلش، أنا بقرا النصوص والصور بس دلوقتي." });
@@ -293,7 +302,7 @@ async function handleUpdate(update, env) {
 
   let image = null;
   if (hasImage) {
-    image = await downloadImage(env, message);
+    image = await downloadImage(env, imageSource);
     if (!image) {
       await tg(env, "sendMessage", { chat_id: chatId, text: "معلش، مش عارف أفتح الصورة دي. جرّب تبعت صورة تانية 🙏" });
       return;
