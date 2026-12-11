@@ -186,7 +186,7 @@ async function askGemini(env, turns, image) {
 async function rateOk(env, chatId) {
   const key = `rate:${chatId}:${Math.floor(Date.now() / 60000)}`;
   const n = parseInt((await env.BOT_KV.get(key)) || "0", 10);
-  if (n >= 6) return false;
+  if (n >= 20) return false;
   await env.BOT_KV.put(key, String(n + 1), { expirationTtl: 120 });
   return true;
 }
@@ -295,6 +295,9 @@ async function handleUpdate(update, env) {
 
   if (!(await rateOk(env, chatId))) {
     console.log("rate limited", chatId);
+    if (isPrivate) {
+      await tg(env, "sendMessage", { chat_id: chatId, text: "استنى ثانية واحدة بس، بترد بسرعة أوي 😅 ابعت تاني بعد لحظة." });
+    }
     return;
   }
 
