@@ -19,7 +19,7 @@ const HELP_TEXT = `أهلاً 👋
 /reset - يمسح سياق المحادثة ويبدأ من الأول
 /help - الرسالة دي
 
-في الجروب: اكتب سؤالك عادي، أو اعملي منشن.`;
+في الجروب: اكتب سؤالك عادي، أو اعملي منشن.\nوتبعت صورة؟ أنا بقراها وأقولك فيها إيه.`;
 
 const MAX_TURNS = 24;
 const MAX_HISTORY_CHARS = 14000;
@@ -125,7 +125,7 @@ async function pushHistory(env, chatId, role, text) {
   await env.BOT_KV.put(`chat:${chatId}`, JSON.stringify(turns), { expirationTtl: 86400 });
 }
 
-async function askGemini(env, turns) {
+async function askGemini(env, turns, image) {
   const envChain = `${env.GEMINI_MODEL || ""},${env.GEMINI_FALLBACK_MODEL || ""}`
     .split(",")
     .map((m) => m.trim())
@@ -133,9 +133,18 @@ async function askGemini(env, turns) {
   const models = envChain.length
     ? envChain
     : ["gemini-3.5-flash", "gemini-3.8-flash", "gemini-flash-latest", "gemini-3.5-flash-lite"];
+  const contents = turns
+    .filter((t) => t.text)
+    .map((t) => ({ role: t.role, parts: [{ text: t.text }] }));
+  if (image && contents.length) {
+    const last = contents[contents.length - 1];
+    if (last.role === "user") {
+      last.parts.push({ inlineData: { mimeType: image.mimeType, data: image.data } });
+    }
+  }
   const body = {
     systemInstruction: { parts: [{ text: env.BOT_PERSONA || PERSONA }] },
-    contents: turns.filter((t) => t.text).map((t) => ({ role: t.role, parts: [{ text: t.text }] })),
+    contents,
     generationConfig: { maxOutputTokens: 2048, temperature: 0.8 },
   };
 
@@ -177,6 +186,46 @@ async function rateOk(env, chatId) {
   return true;
 }
 
+function bufToBase64(buf) {
+  const bytes = new Uint8Array(buf);
+  let out = "";
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    out += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(out);
+}
+
+async function downloadImage(env, message) {
+  let fileId = null;
+  let mimeType = "image/jpeg";
+  if (Array.isArray(message.photo) && message.photo.length) {
+    const sizes = message.photo;
+    const picked = sizes.filter((p) => (p.width || 0) <= 1280).pop() || sizes[sizes.length - 1];
+    fileId = picked.file_id;
+  } else if (message.document && /^image\//.test(message.document.mime_type || "")) {
+    fileId = message.document.file_id;
+    mimeType = message.document.mime_type || mimeType;
+  }
+  if (!fileId) return null;
+  const info = await tg(env, "getFile", { file_id: fileId });
+  if (!info || !info.file_path) {
+    console.log("getFile failed", JSON.stringify(info).slice(0, 150));
+    return null;
+  }
+  const res = await fetch(`https://api.telegram.org/file/bot${env.TELEGRAM_TOKEN}/${info.file_path}`);
+  if (!res.ok) {
+    console.log("file download failed", res.status);
+    return null;
+  }
+  const buf = await res.arrayBuffer();
+  if (buf.byteLength > 4 * 1024 * 1024) {
+    console.log("image too large", buf.byteLength);
+    return null;
+  }
+  return { mimeType, data: bufToBase64(buf) };
+}
+
 async function handleUpdate(update, env) {
   const message = update.message;
   if (!message) return;
@@ -188,11 +237,14 @@ async function handleUpdate(update, env) {
 
   if (!chatId || chatType === "channel" || sender.is_bot) return;
 
-  const text = (message.text || "").trim();
+  const text = (message.text || message.caption || "").trim();
   const isPrivate = chatType === "private";
+  const hasImage =
+    (Array.isArray(message.photo) && message.photo.length > 0) ||
+    Boolean(message.document && /^image\//.test(message.document.mime_type || ""));
 
-  if (!text) {
-    if (isPrivate) await tg(env, "sendMessage", { chat_id: chatId, text: "معلش، أنا بقرا النصوص بس دلوقتي." });
+  if (!text && !hasImage) {
+    if (isPrivate) await tg(env, "sendMessage", { chat_id: chatId, text: "معلش، أنا بقرا النصوص والصور بس دلوقتي." });
     return;
   }
 
@@ -236,10 +288,20 @@ async function handleUpdate(update, env) {
 
   await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" });
 
-  const userLine = isPrivate ? clean : `${senderName(message)}: ${clean}`;
+  let image = null;
+  if (hasImage) {
+    image = await downloadImage(env, message);
+    if (!image) {
+      await tg(env, "sendMessage", { chat_id: chatId, text: "معلش، مش عارف أفتح الصورة دي. جرّب تبعت صورة تانية 🙏" });
+      return;
+    }
+  }
+
+  const shownText = clean || (image ? "[صورة]" : "");
+  const userLine = isPrivate ? shownText : `${senderName(message)}: ${shownText}`;
   await pushHistory(env, chatId, "user", userLine);
 
-  const reply = await askGemini(env, await getHistory(env, chatId));
+  const reply = await askGemini(env, await getHistory(env, chatId), image);
   if (!reply) {
     await tg(env, "sendMessage", { chat_id: chatId, text: "مش قادر أرد دلوقتي، جرّب تاني بعد شوية 🙏" });
     return;
