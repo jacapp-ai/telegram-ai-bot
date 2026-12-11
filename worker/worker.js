@@ -136,11 +136,11 @@ async function askGemini(env, turns) {
   const body = {
     systemInstruction: { parts: [{ text: env.BOT_PERSONA || PERSONA }] },
     contents: turns.filter((t) => t.text).map((t) => ({ role: t.role, parts: [{ text: t.text }] })),
-    generationConfig: { maxOutputTokens: 4096, temperature: 0.8 },
+    generationConfig: { maxOutputTokens: 4096, temperature: 0.8, thinkingConfig: { thinkingBudget: 0 } },
   };
 
   for (const model of models.filter(Boolean)) {
-    for (let attempt = 1; attempt <= 2; attempt++) {
+    for (let attempt = 1; attempt <= 1; attempt++) {
       const res = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
         {
